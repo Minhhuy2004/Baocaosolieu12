@@ -16,18 +16,28 @@ import {
   type ReportSnapshot,
 } from "./lib/reportStore"
 
-type TrackingTab = "history" | "alerts" | "notes" | "audit"
+type TrackingTab =
+  | "history"
+  | "forecast"
+  | "alerts"
+  | "notes"
+  | "audit"
+  | "summary"
 
 type MetricKey = "hdv" | "td"
 
 const TABS: { id: TrackingTab; label: string }[] = [
   { id: "history", label: "Lịch sử & so sánh" },
 
+  { id: "forecast", label: "Dự báo cuối kỳ" },
+
   { id: "alerts", label: "Cảnh báo tiến độ" },
 
   { id: "notes", label: "Ghi chú & việc cần làm" },
 
   { id: "audit", label: "Nhật ký thay đổi" },
+
+  { id: "summary", label: "Tổng hợp & in" },
 ]
 
 const panelStyle: React.CSSProperties = {
@@ -931,6 +941,211 @@ function TrackingPage({
                   </tbody>
                 </table>
               )}
+            </section>
+          )}
+
+          {tab === "forecast" && (
+            <section style={{ display: "grid", gap: 14 }}>
+              <div style={panelStyle}>
+                <h2 style={{ margin: "0 0 5px", fontSize: 16 }}>
+                  Dự báo hoàn thành
+                </h2>
+                <p style={{ margin: "0 0 14px", color: "#64748b", fontSize: 12 }}>
+                  Dự báo mô phỏng dựa trên biến động giữa kỳ hiện tại và kỳ
+                  đã chọn ở mục “Lịch sử & so sánh”.
+                </p>
+                {comparedTotals ? (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns:
+                        "repeat(auto-fit, minmax(220px, 1fr))",
+                      gap: 12,
+                    }}
+                  >
+                    {([
+                      ["HĐV", currentTotals.hdvPct, comparedTotals.hdvPct],
+                      ["Tín dụng", currentTotals.tdPct, comparedTotals.tdPct],
+                    ] as const).map(([label, currentPct, previousPct]) => {
+                      const trend = currentPct - previousPct
+                      const conservative = Math.max(
+                        0,
+                        Math.min(120, currentPct + trend * 0.5),
+                      )
+                      const baseline = Math.max(
+                        0,
+                        Math.min(120, currentPct + trend),
+                      )
+                      const optimistic = Math.max(
+                        0,
+                        Math.min(120, currentPct + trend * 1.5),
+                      )
+
+                      return (
+                        <div
+                          key={label}
+                          style={{
+                            border: "1px solid #dbe4ea",
+                            borderRadius: 10,
+                            padding: 14,
+                            background:
+                              baseline >= 100
+                                ? "linear-gradient(135deg, #ecfdf5, #fff)"
+                                : "linear-gradient(135deg, #fffbeb, #fff)",
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "baseline",
+                              gap: 8,
+                            }}
+                          >
+                            <strong style={{ color: "#0f172a" }}>{label}</strong>
+                            <span
+                              style={{
+                                color: trend >= 0 ? "#047857" : "#b91c1c",
+                                fontSize: 12,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {trend >= 0 ? "+" : ""}
+                              {trend.toFixed(1)} điểm / kỳ
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              marginTop: 12,
+                              fontSize: 28,
+                              fontWeight: 900,
+                              color: baseline >= 100 ? "#047857" : "#b45309",
+                            }}
+                          >
+                            {baseline.toFixed(1)}%
+                          </div>
+                          <div
+                            style={{
+                              color: "#64748b",
+                              fontSize: 12,
+                              marginTop: 4,
+                            }}
+                          >
+                            Dự báo theo xu hướng hiện tại
+                          </div>
+                          <div
+                            style={{
+                              display: "grid",
+                              gap: 5,
+                              marginTop: 12,
+                              color: "#475569",
+                              fontSize: 12,
+                            }}
+                          >
+                            <span>Thận trọng: {conservative.toFixed(1)}%</span>
+                            <span>Cơ sở: {baseline.toFixed(1)}%</span>
+                            <span>Tích cực: {optimistic.toFixed(1)}%</span>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      padding: 16,
+                      borderRadius: 8,
+                      background: "#f8fafc",
+                      color: "#64748b",
+                      fontSize: 13,
+                    }}
+                  >
+                    Chọn một kỳ báo cáo ở mục “Lịch sử & so sánh” để tính
+                    xu hướng và dự báo.
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {tab === "summary" && (
+            <section style={{ ...panelStyle, display: "grid", gap: 14 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
+                  <h2 style={{ margin: 0, fontSize: 16 }}>
+                    Tổng hợp tình hình & kế hoạch hành động
+                  </h2>
+                  <p
+                    style={{
+                      margin: "5px 0 0",
+                      color: "#64748b",
+                      fontSize: 12,
+                    }}
+                  >
+                    Tóm tắt dữ liệu hiện tại để trình lãnh đạo hoặc in báo cáo.
+                  </p>
+                </div>
+                <button type="button" onClick={() => window.print()} style={buttonStyle}>
+                  In / lưu PDF
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns:
+                    "repeat(auto-fit, minmax(180px, 1fr))",
+                  gap: 10,
+                }}
+              >
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 12 }}>
+                  <div style={{ color: "#64748b", fontSize: 12 }}>HĐV hoàn thành</div>
+                  <strong style={{ display: "block", marginTop: 6, color: "#006b68", fontSize: 20 }}>
+                    {currentTotals.hdvPct.toFixed(1)}%
+                  </strong>
+                </div>
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 12 }}>
+                  <div style={{ color: "#64748b", fontSize: 12 }}>TD hoàn thành</div>
+                  <strong style={{ display: "block", marginTop: 6, color: "#b45309", fontSize: 20 }}>
+                    {currentTotals.tdPct.toFixed(1)}%
+                  </strong>
+                </div>
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 12 }}>
+                  <div style={{ color: "#64748b", fontSize: 12 }}>CBKH cần chú ý</div>
+                  <strong style={{ display: "block", marginTop: 6, color: "#b91c1c", fontSize: 20 }}>
+                    {activeAlerts.length}
+                  </strong>
+                </div>
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 12 }}>
+                  <div style={{ color: "#64748b", fontSize: 12 }}>Việc đang mở</div>
+                  <strong style={{ display: "block", marginTop: 6, color: "#1d4ed8", fontSize: 20 }}>
+                    {notes.filter((note) => note.status === "open").length}
+                  </strong>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  borderTop: "1px solid #e2e8f0",
+                  paddingTop: 12,
+                  color: "#334155",
+                  fontSize: 13,
+                  lineHeight: 1.7,
+                }}
+              >
+                <strong>Khuyến nghị:</strong>{" "}
+                Ưu tiên CBKH có tỷ lệ dưới 70% hoặc chưa cập nhật. Giao việc
+                cụ thể, đặt hạn hoàn thành và cập nhật trạng thái sau mỗi đợt
+                họp để lãnh đạo theo dõi tiến độ xử lý.
+              </div>
             </section>
           )}
         </>

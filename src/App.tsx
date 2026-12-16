@@ -547,7 +547,7 @@ function FilterBar({
     color: "#111827",
     background: "#fff",
     cursor: "pointer",
-    fontFamily: "'Be Vietnam Pro', sans-serif",
+    fontFamily: '"Times New Roman", Times, serif',
     outline: "none",
     boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
   }
@@ -3061,7 +3061,7 @@ function Sidebar({
                   fontSize: 13,
                   fontWeight: isActive ? 700 : 500,
                   transition: "all 0.18s ease",
-                  fontFamily: "'Be Vietnam Pro', sans-serif",
+                  fontFamily: '"Times New Roman", Times, serif',
                 }}
                 onMouseEnter={(e) => {
                   if (!isActive) {

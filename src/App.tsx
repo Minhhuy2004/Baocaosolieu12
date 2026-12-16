@@ -3372,6 +3372,8 @@ export default function App() {
   const mainContentRef = useRef<HTMLElement>(null)
   const [selectedDonVi, setSelectedDonVi] = useState("Tất cả")
   const [selectedCBKH, setSelectedCBKH] = useState("Tất cả")
+  const [searchQuery, setSearchQuery] = useState("")
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const [storageWarning, setStorageWarning] = useState("")
   const [isCheckingSession, setIsCheckingSession] =
     useState(isSupabaseConfigured)
@@ -3670,13 +3672,139 @@ export default function App() {
   }, [members, selectedDonVi])
 
   const filteredMembers = useMemo(() => {
+    const normalizedSearch = searchQuery.trim().toLocaleLowerCase("vi")
     return members.filter((m, index) => {
       const unitOk = selectedDonVi === "Tất cả" || m.unit === selectedDonVi
       const cbkhOk =
         selectedCBKH === "Tất cả" || getMemberId(m, index) === selectedCBKH
-      return unitOk && cbkhOk
+      const searchOk =
+        !normalizedSearch ||
+        [m.code, m.name, m.fullName, m.unit]
+          .filter(Boolean)
+          .some((value) =>
+            String(value).toLocaleLowerCase("vi").includes(normalizedSearch),
+          )
+      return unitOk && cbkhOk && searchOk
     })
-  }, [members, selectedDonVi, selectedCBKH])
+  }, [members, selectedDonVi, selectedCBKH, searchQuery])
+
+  const handleExportExcel = async () => {
+    if (filteredMembers.length === 0) {
+      setImportError("Không có dữ liệu đang lọc để xuất Excel.")
+      return
+    }
+
+    try {
+      const XLSX = await import("xlsx")
+      const rows: (string | number | null)[][] = [
+        [
+          "Mã",
+          "Tên ngắn",
+          "Họ tên",
+          "Đơn vị",
+          "HĐV ĐK",
+          "HĐV KH",
+          "HĐV Giao tăng",
+          "HĐV TH",
+          "HĐV Còn TH",
+          "HĐV Số ĐK",
+          "HĐV Đầu tháng",
+          "HĐV Tuần trước",
+          "% HĐV",
+          "TD ĐK",
+          "TD KH",
+          "TD Giao tăng",
+          "TD TH",
+          "TD Còn TH",
+          "TD Số ĐK",
+          "TD Đầu tháng",
+          "TD Tuần trước",
+          "% TD",
+        ],
+        ...filteredMembers.map((member) => [
+          member.code ?? "",
+          member.name,
+          member.fullName,
+          member.unit,
+          member.hdv.dk,
+          member.hdv.kh,
+          member.hdv.giaoTang,
+          member.hdv.th,
+          member.hdv.conTh,
+          member.hdv.soDk,
+          member.hdv.soDauThang,
+          member.hdv.soTuanTruoc,
+          typeof member.hdv.pctHT === "number" ? member.hdv.pctHT : getNumericPct(member.hdv),
+          member.td.dk,
+          member.td.kh,
+          member.td.giaoTang,
+          member.td.th,
+          member.td.conTh,
+          member.td.soDk,
+          member.td.soDauThang,
+          member.td.soTuanTruoc,
+          typeof member.td.pctHT === "number" ? member.td.pctHT : getNumericPct(member.td),
+        ]),
+      ]
+
+      const worksheet = XLSX.utils.aoa_to_sheet(rows)
+      worksheet["!cols"] = rows[0].map((_, columnIndex) =>
+        ({
+          wch: columnIndex === 2 ? 24 : columnIndex === 3 ? 18 : 14,
+        }),
+      )
+      worksheet["!freeze"] = { xSplit: 4, ySplit: 1 }
+      const workbook = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Bao cao")
+      const date = new Date().toISOString().slice(0, 10)
+      XLSX.writeFile(workbook, `Bao-cao-so-lieu-${date}.xlsx`)
+      setImportError("")
+      setImportSuccess(`Đã xuất ${filteredMembers.length} CBKH ra Excel.`)
+      if (importNoticeTimeoutRef.current !== null) {
+        window.clearTimeout(importNoticeTimeoutRef.current)
+      }
+      importNoticeTimeoutRef.current = window.setTimeout(() => {
+        setImportSuccess("")
+        setImportError("")
+        importNoticeTimeoutRef.current = null
+      }, 10000)
+    } catch (error) {
+      console.error("Unable to export filtered report data.", error)
+      setImportError(
+        error instanceof Error
+          ? error.message
+          : "Không thể xuất dữ liệu ra Excel.",
+      )
+    }
+  }
+
+  const alertCount = useMemo(
+    () =>
+      filteredMembers.filter(
+        (member) =>
+          getNumericPct(member.hdv) < 100 || getNumericPct(member.td) < 100,
+      ).length,
+    [filteredMembers],
+  )
+
+  useEffect(() => {
+    const handleSearchShortcut = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (
+        event.key === "/" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        target?.tagName !== "INPUT" &&
+        target?.tagName !== "TEXTAREA"
+      ) {
+        event.preventDefault()
+        searchInputRef.current?.focus()
+      }
+    }
+    window.addEventListener("keydown", handleSearchShortcut)
+    return () => window.removeEventListener("keydown", handleSearchShortcut)
+  }, [])
 
   const navigateToPage = (nextPage: Page) => {
     if (nextPage !== page) {
@@ -3747,6 +3875,146 @@ export default function App() {
           }}
         >
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                minWidth: 220,
+                maxWidth: 320,
+                flex: "1 1 220px",
+                marginRight: "auto",
+                position: "relative",
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#64748b"
+                strokeWidth="2"
+                style={{ position: "absolute", left: 11, pointerEvents: "none" }}
+              >
+                <circle cx="11" cy="11" r="7" />
+                <line x1="16.5" y1="16.5" x2="21" y2="21" />
+              </svg>
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Tìm CBKH, mã hoặc đơn vị"
+                aria-label="Tìm CBKH, mã hoặc đơn vị"
+                style={{
+                  width: "100%",
+                  height: 36,
+                  border: "1px solid #dbe3ea",
+                  borderRadius: 8,
+                  padding: "7px 58px 7px 34px",
+                  color: "#0f172a",
+                  background: "#fff",
+                  font: "inherit",
+                  fontSize: 12,
+                  outline: "none",
+                  boxShadow: "0 1px 2px rgba(15,23,42,0.04)",
+                }}
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("")
+                    searchInputRef.current?.focus()
+                  }}
+                  aria-label="Xóa tìm kiếm"
+                  style={{
+                    position: "absolute",
+                    right: 28,
+                    border: 0,
+                    background: "transparent",
+                    color: "#64748b",
+                    cursor: "pointer",
+                    fontSize: 16,
+                    lineHeight: 1,
+                  }}
+                >
+                  ×
+                </button>
+              ) : null}
+              <kbd
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  right: 8,
+                  border: "1px solid #dbe3ea",
+                  borderBottomWidth: 2,
+                  borderRadius: 4,
+                  padding: "1px 5px",
+                  color: "#94a3b8",
+                  background: "#f8fafc",
+                  fontSize: 10,
+                  lineHeight: "14px",
+                }}
+              >
+                /
+              </kbd>
+            </div>
+            {alertCount > 0 && (
+              <button
+                type="button"
+                onClick={() => navigateToPage("theodoi")}
+                aria-label={`Xem ${alertCount} cảnh báo tiến độ`}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                  border: "1px solid #fecaca",
+                  borderRadius: 999,
+                  padding: "6px 10px",
+                  background: "#fff1f2",
+                  color: "#b91c1c",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontWeight: 800,
+                }}
+              >
+                <span aria-hidden="true">●</span>
+                {alertCount} cảnh báo
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleExportExcel()}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                border: "1px solid #a7ccc7",
+                borderRadius: 7,
+                padding: "7px 10px",
+                background: "#f0fdfa",
+                color: "#006b68",
+                cursor: "pointer",
+                fontSize: 12,
+                fontWeight: 800,
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+              >
+                <path d="M12 3v12" />
+                <polyline points="7 10 12 15 17 10" />
+                <path d="M5 21h14" />
+              </svg>
+              Xuất Excel
+            </button>
             <div
               style={{
                 display: "inline-flex",

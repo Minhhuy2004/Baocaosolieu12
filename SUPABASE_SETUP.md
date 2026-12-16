@@ -58,6 +58,26 @@ The app shows a setup error in the tracking page if the tables or policies are
 missing. Excel data remains usable if saving a history snapshot fails, but the
 import banner will explicitly warn that the report was not archived.
 
+## Report targets and collaboration
+
+Run both target and collaboration migrations:
+
+1. `supabase/migrations/20261216190000_report_targets.sql`
+2. `supabase/migrations/20261216191000_note_collaboration.sql`
+
+The collaboration migration creates the private `report-evidence` storage bucket,
+note comments, attachments, and the `get_my_role()` role lookup. Assign a role
+for each authenticated user with an SQL update:
+
+```sql
+insert into public.user_roles (user_id, role)
+values ('<AUTH_USER_UUID>', 'admin')
+on conflict (user_id) do update set role = excluded.role;
+```
+
+Supported roles are `admin`, `manager`, and `member`. Users without an explicit
+row receive the `member` role.
+
 ## Data protection scope
 
 This integration replaces the hard-coded demo login with real Supabase Auth. The

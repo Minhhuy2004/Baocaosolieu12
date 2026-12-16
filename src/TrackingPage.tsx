@@ -5,15 +5,27 @@ import type { Member, Metric } from "./App"
 import { getNumericPct } from "./utils/formatters"
 
 import {
+  createNoteComment,
   createFollowUpNote,
   deleteFollowUpNote,
+  deleteReportTarget,
   loadAuditEntries,
   loadFollowUpNotes,
+  loadNoteAttachments,
+  loadNoteComments,
   loadReportSnapshots,
+  loadReportTargets,
+  getAttachmentDownloadUrl,
+  getMyRole,
   updateFollowUpNote,
+  uploadNoteAttachment,
+  upsertReportTarget,
   type AuditEntry,
   type FollowUpNote,
+  type NoteAttachment,
+  type NoteComment,
   type ReportSnapshot,
+  type ReportTarget,
 } from "./lib/reportStore"
 
 type TrackingTab =
@@ -23,6 +35,7 @@ type TrackingTab =
   | "notes"
   | "audit"
   | "summary"
+  | "targets"
 
 type MetricKey = "hdv" | "td"
 
@@ -36,6 +49,8 @@ const TABS: { id: TrackingTab; label: string }[] = [
   { id: "notes", label: "Ghi chú & việc cần làm" },
 
   { id: "audit", label: "Nhật ký thay đổi" },
+
+  { id: "targets", label: "Mục tiêu" },
 
   { id: "summary", label: "Tổng hợp & in" },
 ]
@@ -124,6 +139,12 @@ function totals(members: Member[]) {
   }
 }
 
+function memberComparisonKey(member: Member) {
+  const code = member.code?.trim()
+  if (code) return `code:${code}`
+  return `name:${member.fullName || member.name}|unit:${member.unit}`
+}
+
 function TrackingPage({
   members,
 
@@ -155,6 +176,28 @@ function TrackingPage({
 
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([])
 
+  const [targets, setTargets] = useState<ReportTarget[]>([])
+
+  const [comments, setComments] = useState<NoteComment[]>([])
+
+  const [attachments, setAttachments] = useState<NoteAttachment[]>([])
+
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({})
+
+  const [userRole, setUserRole] = useState<"admin" | "manager" | "member">("member")
+
+  const [targetPeriod, setTargetPeriod] = useState(
+    `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`,
+  )
+
+  const [targetScopeType, setTargetScopeType] = useState<"unit" | "member">("unit")
+
+  const [targetScopeName, setTargetScopeName] = useState("")
+
+  const [targetHdv, setTargetHdv] = useState("")
+
+  const [targetTd, setTargetTd] = useState("")
+
   const [loadError, setLoadError] = useState("")
 
   const [actionError, setActionError] = useState("")
@@ -182,6 +225,14 @@ function TrackingPage({
       loadFollowUpNotes(),
 
       loadAuditEntries(),
+
+      loadReportTargets(),
+
+      loadNoteComments(),
+
+      loadNoteAttachments(),
+
+      getMyRole(),
     ])
 
     const failed = results.find(
@@ -205,6 +256,20 @@ function TrackingPage({
 
       setAuditEntries(
         (results[2] as PromiseFulfilledResult<AuditEntry[]>).value,
+      )
+
+      setTargets((results[3] as PromiseFulfilledResult<ReportTarget[]>).value)
+
+      setComments((results[4] as PromiseFulfilledResult<NoteComment[]>).value)
+
+      setAttachments(
+        (results[5] as PromiseFulfilledResult<NoteAttachment[]>).value,
+      )
+
+      setUserRole(
+        (results[6] as PromiseFulfilledResult<
+          "admin" | "manager" | "member"
+        >).value,
       )
     }
 
@@ -245,6 +310,56 @@ function TrackingPage({
   const comparedTotals = comparedSnapshot
     ? totals(comparedSnapshot.members)
     : null
+
+  const memberDifferences = useMemo(() => {
+    if (!comparedSnapshot) return []
+
+    const previousByKey = new Map(
+      comparedSnapshot.members.map((member) => [
+        memberComparisonKey(member),
+        member,
+      ]),
+    )
+
+    return visibleMembers
+      .map((member) => {
+        const previous = previousByKey.get(memberComparisonKey(member))
+        if (!previous) return null
+
+        const hdvPct = getNumericPct(member.hdv)
+        const tdPct = getNumericPct(member.td)
+        const previousHdvPct = getNumericPct(previous.hdv)
+        const previousTdPct = getNumericPct(previous.td)
+
+        return {
+          member,
+          hdvDiff: hdvPct - previousHdvPct,
+          tdDiff: tdPct - previousTdPct,
+          hdvThDiff: member.hdv.th - previous.hdv.th,
+          tdThDiff: member.td.th - previous.td.th,
+          hdvPct,
+          tdPct,
+        }
+      })
+      .filter(
+        (
+          row,
+        ): row is {
+          member: Member
+          hdvDiff: number
+          tdDiff: number
+          hdvThDiff: number
+          tdThDiff: number
+          hdvPct: number
+          tdPct: number
+        } => row !== null,
+      )
+      .sort(
+        (a, b) =>
+          Math.max(Math.abs(b.hdvDiff), Math.abs(b.tdDiff)) -
+          Math.max(Math.abs(a.hdvDiff), Math.abs(a.tdDiff)),
+      )
+  }, [comparedSnapshot, visibleMembers])
 
   const activeAlerts = useMemo(
     () =>
@@ -347,6 +462,128 @@ function TrackingPage({
     }
   }
 
+  const saveTarget = async (event: React.SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!targetPeriod.trim() || !targetScopeName.trim()) return
+
+    const hdvTarget = Number(targetHdv)
+    const tdTarget = Number(targetTd)
+    if (
+      !Number.isFinite(hdvTarget) ||
+      !Number.isFinite(tdTarget) ||
+      hdvTarget < 0 ||
+      tdTarget < 0
+    ) {
+      setActionError("Mục tiêu HĐV và TD phải là số không âm.")
+      return
+    }
+
+    const memberCode =
+      targetScopeType === "member"
+        ? members.find(
+            (member) =>
+              (member.fullName || member.name) === targetScopeName,
+          )?.code?.trim() ?? ""
+        : ""
+
+    setIsSaving(true)
+    setActionError("")
+    try {
+      await upsertReportTarget({
+        period: targetPeriod,
+        scope_type: targetScopeType,
+        scope_name: targetScopeName,
+        member_code: memberCode,
+        hdv_target: hdvTarget,
+        td_target: tdTarget,
+      })
+      await reload()
+      setTargetHdv("")
+      setTargetTd("")
+    } catch (error) {
+      console.error("Unable to save report target.", error)
+      setActionError(
+        error instanceof Error ? error.message : "Không thể lưu mục tiêu.",
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const removeTarget = async (target: ReportTarget) => {
+    if (
+      !window.confirm(
+        `Xóa mục tiêu ${target.scope_name} cho kỳ ${target.period}?`,
+      )
+    ) {
+      return
+    }
+    setActionError("")
+    try {
+      await deleteReportTarget(target.id)
+      await reload()
+    } catch (error) {
+      console.error("Unable to delete report target.", error)
+      setActionError(
+        error instanceof Error ? error.message : "Không thể xóa mục tiêu.",
+      )
+    }
+  }
+
+  const addComment = async (noteId: string) => {
+    const content = commentDrafts[noteId]?.trim()
+    if (!content) return
+    setIsSaving(true)
+    setActionError("")
+    try {
+      await createNoteComment(noteId, content)
+      setCommentDrafts((drafts) => ({ ...drafts, [noteId]: "" }))
+      await reload()
+    } catch (error) {
+      console.error("Unable to add note comment.", error)
+      setActionError(
+        error instanceof Error ? error.message : "Không thể thêm bình luận.",
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const attachFile = async (
+    noteId: string,
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file) return
+    setIsSaving(true)
+    setActionError("")
+    try {
+      await uploadNoteAttachment(noteId, file)
+      await reload()
+    } catch (error) {
+      console.error("Unable to upload note attachment.", error)
+      setActionError(
+        error instanceof Error ? error.message : "Không thể tải tệp đính kèm.",
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const openAttachment = async (attachment: NoteAttachment) => {
+    setActionError("")
+    try {
+      const url = await getAttachmentDownloadUrl(attachment.storage_path)
+      window.open(url, "_blank", "noopener,noreferrer")
+    } catch (error) {
+      console.error("Unable to open note attachment.", error)
+      setActionError(
+        error instanceof Error ? error.message : "Không thể mở tệp đính kèm.",
+      )
+    }
+  }
+
   return (
     <div style={{ padding: 24, display: "grid", gap: 18 }}>
       <div
@@ -370,6 +607,32 @@ function TrackingPage({
             Nguồn hiện tại: {sourceName} · {currentUserEmail}
           </p>
         </div>
+        <span
+          style={{
+            borderRadius: 999,
+            padding: "6px 10px",
+            background:
+              userRole === "admin"
+                ? "#fee2e2"
+                : userRole === "manager"
+                  ? "#e0f2fe"
+                  : "#e2e8f0",
+            color:
+              userRole === "admin"
+                ? "#991b1b"
+                : userRole === "manager"
+                  ? "#075985"
+                  : "#334155",
+            fontSize: 12,
+            fontWeight: 800,
+          }}
+        >
+          {userRole === "admin"
+            ? "Quản trị"
+            : userRole === "manager"
+              ? "Trưởng phòng"
+              : "CBKH"}
+        </span>
         <button type="button" onClick={() => void reload()} style={buttonStyle}>
           Làm mới dữ liệu
         </button>
@@ -515,6 +778,118 @@ function TrackingPage({
                         </div>
                       ))}
                   </div>
+                )}
+                {comparedSnapshot && memberDifferences.length > 0 && (
+                  <div style={{ marginTop: 16, overflowX: "auto" }}>
+                    <h3
+                      style={{
+                        margin: "0 0 10px",
+                        fontSize: 13,
+                        color: "#334155",
+                      }}
+                    >
+                      Thay đổi theo từng CBKH
+                    </h3>
+                    <table
+                      style={{
+                        width: "100%",
+                        minWidth: 720,
+                        borderCollapse: "collapse",
+                        textAlign: "left",
+                        fontSize: 12,
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ color: "#64748b" }}>
+                          <th style={{ padding: 9 }}>CBKH</th>
+                          <th style={{ padding: 9 }}>Đơn vị</th>
+                          <th style={{ padding: 9 }}>HĐV hiện tại</th>
+                          <th style={{ padding: 9 }}>HĐV thay đổi</th>
+                          <th style={{ padding: 9 }}>TD hiện tại</th>
+                          <th style={{ padding: 9 }}>TD thay đổi</th>
+                          <th style={{ padding: 9 }}>Thực hiện HĐV</th>
+                          <th style={{ padding: 9 }}>Thực hiện TD</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {memberDifferences.map(
+                          ({
+                            member,
+                            hdvDiff,
+                            tdDiff,
+                            hdvThDiff,
+                            tdThDiff,
+                            hdvPct,
+                            tdPct,
+                          }) => (
+                            <tr
+                              key={memberComparisonKey(member)}
+                              style={{ borderTop: "1px solid #e2e8f0" }}
+                            >
+                              <td style={{ padding: 9, fontWeight: 700 }}>
+                                {member.fullName || member.name}
+                              </td>
+                              <td style={{ padding: 9 }}>{member.unit}</td>
+                              <td style={{ padding: 9 }}>{hdvPct.toFixed(1)}%</td>
+                              <td
+                                style={{
+                                  padding: 9,
+                                  color: hdvDiff >= 0 ? "#047857" : "#b91c1c",
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {hdvDiff >= 0 ? "+" : ""}
+                                {hdvDiff.toFixed(1)} điểm
+                              </td>
+                              <td style={{ padding: 9 }}>{tdPct.toFixed(1)}%</td>
+                              <td
+                                style={{
+                                  padding: 9,
+                                  color: tdDiff >= 0 ? "#047857" : "#b91c1c",
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {tdDiff >= 0 ? "+" : ""}
+                                {tdDiff.toFixed(1)} điểm
+                              </td>
+                              <td
+                                style={{
+                                  padding: 9,
+                                  color:
+                                    hdvThDiff >= 0 ? "#047857" : "#b91c1c",
+                                }}
+                              >
+                                {hdvThDiff >= 0 ? "+" : ""}
+                                {fmt(hdvThDiff)} tỷ
+                              </td>
+                              <td
+                                style={{
+                                  padding: 9,
+                                  color:
+                                    tdThDiff >= 0 ? "#047857" : "#b91c1c",
+                                }}
+                              >
+                                {tdThDiff >= 0 ? "+" : ""}
+                                {fmt(tdThDiff)} tỷ
+                              </td>
+                            </tr>
+                          ),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {comparedSnapshot && memberDifferences.length === 0 && (
+                  <p
+                    style={{
+                      margin: "14px 0 0",
+                      color: "#64748b",
+                      fontSize: 12,
+                    }}
+                  >
+                    Không tìm thấy CBKH trùng khớp giữa kỳ hiện tại và kỳ đã
+                    chọn.
+                  </p>
                 )}
               </div>
 
@@ -873,9 +1248,301 @@ function TrackingPage({
                             </button>
                           </div>
                         </div>
+                        <div
+                          style={{
+                            display: "grid",
+                            gap: 8,
+                            marginTop: 12,
+                            borderTop: "1px solid #e2e8f0",
+                            paddingTop: 12,
+                          }}
+                        >
+                          {attachments
+                            .filter((attachment) => attachment.note_id === note.id)
+                            .map((attachment) => (
+                              <button
+                                type="button"
+                                key={attachment.id}
+                                onClick={() => void openAttachment(attachment)}
+                                style={{
+                                  border: 0,
+                                  background: "#f1f5f9",
+                                  color: "#0f172a",
+                                  borderRadius: 6,
+                                  padding: "7px 9px",
+                                  textAlign: "left",
+                                  cursor: "pointer",
+                                  fontSize: 12,
+                                }}
+                              >
+                                Đính kèm: {attachment.file_name}
+                              </button>
+                            ))}
+                          <label
+                            style={{
+                              width: "fit-content",
+                              border: "1px solid #cbd5e1",
+                              borderRadius: 7,
+                              padding: "7px 9px",
+                              background: "#fff",
+                              color: "#334155",
+                              cursor: "pointer",
+                              fontSize: 12,
+                              fontWeight: 700,
+                            }}
+                          >
+                            Thêm bằng chứng
+                            <input
+                              type="file"
+                              accept=".pdf,.png,.jpg,.jpeg,.xlsx,.doc,.docx"
+                              onChange={(event) => void attachFile(note.id, event)}
+                              style={{ display: "none" }}
+                            />
+                          </label>
+                          {comments
+                            .filter((comment) => comment.note_id === note.id)
+                            .map((comment) => (
+                              <div
+                                key={comment.id}
+                                style={{
+                                  borderLeft: "3px solid #bfe3e1",
+                                  padding: "4px 9px",
+                                  color: "#334155",
+                                  fontSize: 12,
+                                }}
+                              >
+                                {comment.content}
+                                <div
+                                  style={{
+                                    marginTop: 3,
+                                    color: "#94a3b8",
+                                    fontSize: 10,
+                                  }}
+                                >
+                                  {dateTime(comment.created_at)}
+                                </div>
+                              </div>
+                            ))}
+                          <div
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns: "minmax(0, 1fr) auto",
+                              gap: 8,
+                            }}
+                          >
+                            <input
+                              value={commentDrafts[note.id] ?? ""}
+                              onChange={(event) =>
+                                setCommentDrafts((drafts) => ({
+                                  ...drafts,
+                                  [note.id]: event.target.value,
+                                }))
+                              }
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                  event.preventDefault()
+                                  void addComment(note.id)
+                                }
+                              }}
+                              aria-label={`Bình luận về ${note.member_name}`}
+                              placeholder="Viết bình luận..."
+                              style={inputStyle}
+                            />
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => void addComment(note.id)}
+                              style={buttonStyle}
+                            >
+                              Gửi
+                            </button>
+                          </div>
+                        </div>
                       </article>
                     )
                   })
+                )}
+              </div>
+            </section>
+          )}
+
+          {tab === "targets" && (
+            <section style={{ display: "grid", gap: 16 }}>
+              <form
+                onSubmit={saveTarget}
+                style={{
+                  ...panelStyle,
+                  display: "grid",
+                  gridTemplateColumns:
+                    "repeat(auto-fit, minmax(150px, 1fr))",
+                  gap: 10,
+                  alignItems: "end",
+                }}
+              >
+                <label style={{ display: "grid", gap: 6, fontSize: 12, color: "#475569" }}>
+                  Kỳ mục tiêu
+                  <input
+                    type="month"
+                    value={targetPeriod}
+                    onChange={(event) => setTargetPeriod(event.target.value)}
+                    style={inputStyle}
+                    required
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 6, fontSize: 12, color: "#475569" }}>
+                  Phạm vi
+                  <select
+                    value={targetScopeType}
+                    onChange={(event) => {
+                      setTargetScopeType(
+                        event.target.value as "unit" | "member",
+                      )
+                      setTargetScopeName("")
+                    }}
+                    style={inputStyle}
+                  >
+                    <option value="unit">Theo đơn vị</option>
+                    <option value="member">Theo CBKH</option>
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 6, fontSize: 12, color: "#475569" }}>
+                  {targetScopeType === "unit" ? "Đơn vị" : "CBKH"}
+                  <select
+                    value={targetScopeName}
+                    onChange={(event) => setTargetScopeName(event.target.value)}
+                    style={inputStyle}
+                    required
+                  >
+                    <option value="">Chọn...</option>
+                    {targetScopeType === "unit"
+                      ? [...new Set(members.map((member) => member.unit))]
+                          .sort((a, b) => a.localeCompare(b, "vi"))
+                          .map((unit) => (
+                            <option key={unit} value={unit}>
+                              {unit}
+                            </option>
+                          ))
+                      : visibleMembers
+                          .map((member) => member.fullName || member.name)
+                          .filter(
+                            (name, index, names) =>
+                              names.indexOf(name) === index,
+                          )
+                          .sort((a, b) => a.localeCompare(b, "vi"))
+                          .map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                  </select>
+                </label>
+                <label style={{ display: "grid", gap: 6, fontSize: 12, color: "#475569" }}>
+                  Mục tiêu HĐV (tỷ)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.0001"
+                    value={targetHdv}
+                    onChange={(event) => setTargetHdv(event.target.value)}
+                    placeholder="0"
+                    style={inputStyle}
+                    required
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 6, fontSize: 12, color: "#475569" }}>
+                  Mục tiêu TD (tỷ)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.0001"
+                    value={targetTd}
+                    onChange={(event) => setTargetTd(event.target.value)}
+                    placeholder="0"
+                    style={inputStyle}
+                    required
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  style={{
+                    ...buttonStyle,
+                    minHeight: 36,
+                    opacity: isSaving ? 0.7 : 1,
+                  }}
+                >
+                  {isSaving ? "Đang lưu..." : "Lưu mục tiêu"}
+                </button>
+              </form>
+
+              <div style={{ ...panelStyle, overflowX: "auto" }}>
+                <h2 style={{ margin: "0 0 12px", fontSize: 16 }}>
+                  Danh sách mục tiêu ({targets.length})
+                </h2>
+                {targets.length === 0 ? (
+                  <p style={{ margin: 0, color: "#64748b", fontSize: 13 }}>
+                    Chưa có mục tiêu nào. Hãy tạo mục tiêu cho kỳ báo cáo.
+                  </p>
+                ) : (
+                  <table
+                    style={{
+                      width: "100%",
+                      minWidth: 720,
+                      borderCollapse: "collapse",
+                      textAlign: "left",
+                      fontSize: 12,
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ color: "#64748b" }}>
+                        <th style={{ padding: 9 }}>Kỳ</th>
+                        <th style={{ padding: 9 }}>Phạm vi</th>
+                        <th style={{ padding: 9 }}>Tên</th>
+                        <th style={{ padding: 9 }}>HĐV mục tiêu</th>
+                        <th style={{ padding: 9 }}>TD mục tiêu</th>
+                        <th style={{ padding: 9 }}>Hành động</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {targets.map((target) => (
+                        <tr
+                          key={target.id}
+                          style={{ borderTop: "1px solid #e2e8f0" }}
+                        >
+                          <td style={{ padding: 9 }}>{target.period}</td>
+                          <td style={{ padding: 9 }}>
+                            {target.scope_type === "unit" ? "Đơn vị" : "CBKH"}
+                          </td>
+                          <td style={{ padding: 9, fontWeight: 700 }}>
+                            {target.scope_name}
+                          </td>
+                          <td style={{ padding: 9 }}>
+                            {fmt(target.hdv_target)} tỷ
+                          </td>
+                          <td style={{ padding: 9 }}>
+                            {fmt(target.td_target)} tỷ
+                          </td>
+                          <td style={{ padding: 9 }}>
+                            <button
+                              type="button"
+                              onClick={() => void removeTarget(target)}
+                              style={{
+                                border: 0,
+                                background: "#fef2f2",
+                                color: "#b91c1c",
+                                borderRadius: 6,
+                                padding: "6px 9px",
+                                cursor: "pointer",
+                                fontWeight: 700,
+                              }}
+                            >
+                              Xóa
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 )}
               </div>
             </section>
